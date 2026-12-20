@@ -455,8 +455,16 @@ impl fmt::Display for NarInfo {
     }
     writeln!(f, "NarHash: {}", self.nar_hash)?;
     writeln!(f, "NarSize: {}", self.nar_size)?;
-    let references: Vec<_> = self.references.iter().map(StorePath::base_name).collect();
-    writeln!(f, "References: {}", references.join(" "))?;
+    if !self.references.is_empty() {
+      write!(f, "References: ")?;
+      for (index, reference) in self.references.iter().enumerate() {
+        if index != 0 {
+          write!(f, " ")?;
+        }
+        write!(f, "{}", reference.base_name())?;
+      }
+      writeln!(f)?;
+    }
     if let Some(deriver) = self.deriver.as_ref() {
       writeln!(f, "Deriver: {}", deriver.base_name())?;
     }
@@ -488,12 +496,33 @@ mod tests {
 
   #[test]
   fn roundtrip() {
-    let ni = SAMPLE.parse::<NarInfo>().unwrap();
-    assert_eq!(ni.references.len(), 2);
-    assert_eq!(ni.file_size, Some(42));
-    assert_eq!(ni.nar_size, 123);
-    assert_eq!(ni.compression, Compression::Xz);
-    assert_eq!(ni.to_string(), SAMPLE);
+    let narinfo = SAMPLE.parse::<NarInfo>().unwrap();
+    assert_eq!(narinfo.references.len(), 2);
+    assert_eq!(narinfo.file_size, Some(42));
+    assert_eq!(narinfo.nar_size, 123);
+    assert_eq!(narinfo.compression, Compression::Xz);
+    assert_eq!(narinfo.to_string(), SAMPLE);
+  }
+
+  #[test]
+  fn empty_references_roundtrip_without_line() {
+    let mut expected = String::new();
+    for line in SAMPLE.lines() {
+      if !line.starts_with("References: ") {
+        expected.push_str(line);
+        expected.push('\n');
+      }
+    }
+    let without_references = expected.clone();
+    let with_empty_references =
+      without_references.replacen("NarSize: 123\n", "NarSize: 123\nReferences: \n", 1);
+
+    for input in [without_references, with_empty_references] {
+      let narinfo = input.parse::<NarInfo>().unwrap();
+      assert_eq!(narinfo.references, []);
+      assert_eq!(narinfo.to_string(), expected);
+      assert_eq!(expected.parse::<NarInfo>().unwrap(), narinfo);
+    }
   }
 
   #[test]
