@@ -53,8 +53,8 @@ fn minimal_narinfo_omitting_optional_fields() {
   assert!(ni.file_size.is_none());
   assert!(ni.deriver.is_none());
   assert!(ni.ca.is_none());
-  assert!(ni.references.is_empty());
-  assert!(ni.sig.is_empty());
+  assert_eq!(ni.references, []);
+  assert_eq!(ni.sig, []);
 }
 
 #[test]
