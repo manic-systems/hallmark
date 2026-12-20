@@ -692,6 +692,25 @@ where
   read_node(reader, visitor, 0)
 }
 
+/// Validate a single NAR frame without building an [`Entry`] tree.
+///
+/// File contents are drained without being retained. Any bytes after the root
+/// node are left unread for the caller to check.
+///
+/// # Errors
+///
+/// Fails if the input is not a well-formed NAR or on I/O errors.
+pub fn validate<R>(reader: &mut R) -> io::Result<()>
+where
+  R: Read + ?Sized,
+{
+  read(reader, &mut NoopVisitor)
+}
+
+struct NoopVisitor;
+
+impl Visitor for NoopVisitor {}
+
 fn read_node<R, V>(reader: &mut R, visitor: &mut V, depth: usize) -> io::Result<()>
 where
   R: Read + ?Sized,
@@ -757,6 +776,8 @@ where
   V: Visitor,
 {
   visitor.enter_directory()?;
+
+  let mut previous_name: Option<Vec<u8>> = None;
   loop {
     match reader.read_padded_token()?.as_slice() {
       b"entry" => {},
@@ -775,11 +796,21 @@ where
     reader.expect_token("(")?;
     reader.expect_token("name")?;
     let name = reader.read_padded_token()?;
+    if name.is_empty() || name.contains(&b'/') || name.contains(&0) {
+      return Err(NarError::InvalidEntryName.into());
+    }
+    if previous_name
+      .as_deref()
+      .is_some_and(|previous| name.as_slice() <= previous)
+    {
+      return Err(NarError::UnsortedEntries.into());
+    }
     reader.expect_token("node")?;
 
     visitor.visit_entry(&name)?;
     read_node(reader, visitor, depth + 1)?;
     reader.expect_token(")")?;
+    previous_name = Some(name);
   }
 }
 
@@ -899,6 +930,118 @@ mod tests {
     write_file_nar(&mut nar, b"hello world\n").unwrap();
     let mut out = Vec::new();
     assert!(copy(&mut &nar[..nar.len() - 4], &mut out).is_err());
+  }
+
+  #[test]
+  fn validate_accepts_file_symlink_and_directory() {
+    let entries = [
+      Entry::File {
+        executable: false,
+        contents:   b"payload".to_vec(),
+      },
+      Entry::Symlink {
+        target: b"target".to_vec(),
+      },
+      Entry::Directory(BTreeMap::new()),
+    ];
+    for entry in entries {
+      let mut encoded = Vec::new();
+      write_nar(&mut encoded, &entry).unwrap();
+      validate(&mut encoded.as_slice()).unwrap();
+    }
+  }
+
+  #[test]
+  fn validate_rejects_empty_slash_and_nul_entry_names() {
+    for invalid_name in [&b""[..], &b"a/b"[..], &b"a\0b"[..]] {
+      let mut encoded = Vec::new();
+      push_token(&mut encoded, b"nix-archive-1");
+      push_token(&mut encoded, b"(");
+      push_token(&mut encoded, b"type");
+      push_token(&mut encoded, b"directory");
+      push_token(&mut encoded, b"entry");
+      push_token(&mut encoded, b"(");
+      push_token(&mut encoded, b"name");
+      push_token(&mut encoded, invalid_name);
+      push_token(&mut encoded, b"node");
+      push_token(&mut encoded, b"(");
+      push_token(&mut encoded, b"type");
+      push_token(&mut encoded, b"symlink");
+      push_token(&mut encoded, b"target");
+      push_token(&mut encoded, b"");
+      push_token(&mut encoded, b")");
+      push_token(&mut encoded, b")");
+      push_token(&mut encoded, b")");
+
+      let err = validate(&mut encoded.as_slice()).unwrap_err();
+      assert!(matches!(
+        err.get_ref().and_then(|source| source.downcast_ref()),
+        Some(NarError::InvalidEntryName)
+      ));
+    }
+  }
+
+  #[test]
+  fn validate_rejects_duplicate_or_descending_entry_names() {
+    for names in [[&b"same"[..], &b"same"[..]], [&b"b"[..], &b"a"[..]]] {
+      let mut encoded = Vec::new();
+      push_token(&mut encoded, b"nix-archive-1");
+      push_token(&mut encoded, b"(");
+      push_token(&mut encoded, b"type");
+      push_token(&mut encoded, b"directory");
+      for name in names {
+        push_token(&mut encoded, b"entry");
+        push_token(&mut encoded, b"(");
+        push_token(&mut encoded, b"name");
+        push_token(&mut encoded, name);
+        push_token(&mut encoded, b"node");
+        push_token(&mut encoded, b"(");
+        push_token(&mut encoded, b"type");
+        push_token(&mut encoded, b"symlink");
+        push_token(&mut encoded, b"target");
+        push_token(&mut encoded, b"");
+        push_token(&mut encoded, b")");
+        push_token(&mut encoded, b")");
+      }
+      push_token(&mut encoded, b")");
+
+      let err = validate(&mut encoded.as_slice()).unwrap_err();
+      assert!(matches!(
+        err.get_ref().and_then(|source| source.downcast_ref()),
+        Some(NarError::UnsortedEntries)
+      ));
+    }
+  }
+
+  #[test]
+  fn validate_rejects_malformed_and_truncated_nar() {
+    let mut encoded = Vec::new();
+    write_file_nar(&mut encoded, b"payload").unwrap();
+    validate(&mut &encoded[..encoded.len() - 4]).unwrap_err();
+
+    encoded[8] = b'x';
+    validate(&mut encoded.as_slice()).unwrap_err();
+  }
+
+  #[test]
+  fn validate_rejects_nonzero_padding() {
+    let mut encoded = Vec::new();
+    write_file_nar(&mut encoded, b"payload").unwrap();
+    let payload_padding = file_nar_header(7).len() + 7;
+    encoded[payload_padding] = 1;
+    let err = validate(&mut encoded.as_slice()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.get_ref().unwrap().is::<NarError>());
+  }
+
+  #[test]
+  fn validate_leaves_trailing_bytes_unread() {
+    let mut encoded = Vec::new();
+    write_file_nar(&mut encoded, b"payload").unwrap();
+    encoded.extend_from_slice(b"trailing");
+    let mut reader = encoded.as_slice();
+    validate(&mut reader).unwrap();
+    assert_eq!(reader, b"trailing");
   }
 
   fn sample_tree() -> Entry {
