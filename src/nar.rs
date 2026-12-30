@@ -7,8 +7,8 @@
 //!   NAR.
 //! - A streaming writer built from handles ([`open`], [`Node`], [`Directory`])
 //!   that serializes file bodies straight from any reader, [`dump`] which
-//!   archives a filesystem tree through it, and a streaming reader driven by a
-//!   [`Visitor`] ([`read`]).
+//!   archives a filesystem tree through it, a streaming reader driven by a
+//!   [`Visitor`] ([`read`]), and [`restore`] which unpacks a NAR onto disk.
 //! - An in-memory [`Entry`] tree with [`write_nar`] and [`read_nar`] for when
 //!   holding the whole archive is acceptable.
 //!
@@ -35,6 +35,17 @@ use std::{
   fs::{
     self,
     File,
+    OpenOptions,
+  },
+  os::unix::{
+    ffi::{
+      OsStrExt as _,
+      OsStringExt as _,
+    },
+    fs::{
+      PermissionsExt as _,
+      symlink,
+    },
   },
   path::Path,
 };
@@ -73,7 +84,7 @@ pub enum NarError {
   /// An archive that produced no root node.
   #[error("malformed NAR: no root node")]
   NoRootNode,
-  /// A directory entry name that is empty or contains `/` or a NUL byte.
+  /// A directory entry name that is empty, `.`, `..`, or contains `/` or NUL.
   #[error("invalid NAR entry name")]
   InvalidEntryName,
   /// Directory entries that are not strictly ascending by name.
@@ -108,6 +119,10 @@ impl From<NarError> for io::Error {
   fn from(err: NarError) -> Self {
     Self::new(err.kind(), err)
   }
+}
+
+fn is_valid_entry_name(name: &[u8]) -> bool {
+  !name.is_empty() && name != b"." && name != b".." && !name.contains(&b'/') && !name.contains(&0)
 }
 
 fn pad_len(len: u64) -> usize {
@@ -458,10 +473,11 @@ impl<W: Write + ?Sized> Directory<'_, W> {
   ///
   /// # Errors
   ///
-  /// Fails with [`io::ErrorKind::InvalidInput`] if `name` is empty, contains
-  /// `/` or a NUL byte, or does not sort strictly after the previous entry.
+  /// Fails with [`io::ErrorKind::InvalidInput`] if `name` is empty, `.`, `..`,
+  /// contains `/` or a NUL byte, or does not sort strictly after the previous
+  /// entry.
   pub fn entry(&mut self, name: &[u8]) -> io::Result<Node<'_, W>> {
-    if name.is_empty() || name.contains(&b'/') || name.contains(&0) {
+    if !is_valid_entry_name(name) {
       return Err(NarError::InvalidEntryName.into());
     }
     if self.last.as_deref().is_some_and(|last| name <= last) {
@@ -575,14 +591,6 @@ fn dump_node<W>(node: Node<'_, W>, path: &Path) -> io::Result<()>
 where
   W: Write + ?Sized,
 {
-  use std::os::unix::{
-    ffi::{
-      OsStrExt as _,
-      OsStringExt as _,
-    },
-    fs::PermissionsExt as _,
-  };
-
   let with_path = |err: io::Error| io::Error::new(err.kind(), format!("{}: {err}", path.display()));
   let file_type = fs::symlink_metadata(path).map_err(with_path)?.file_type();
 
@@ -618,6 +626,83 @@ where
     return Err(NarError::SizeChanged(path.to_path_buf()).into());
   }
   Ok(())
+}
+
+/// Restore a NAR stream from `reader` into `dest` (`nix-store --restore`).
+///
+/// Any bytes after the root node are left unread for the caller to check.
+///
+/// # Errors
+///
+/// Fails if the input is not a well-formed NAR or on I/O errors.
+#[cfg(unix)]
+pub fn restore<R>(reader: &mut R, dest: &Path) -> io::Result<()>
+where
+  R: Read + ?Sized,
+{
+  let mut visitor = Restore {
+    dirs: Vec::new(),
+    next: Some(dest.to_path_buf()),
+  };
+  read(reader, &mut visitor)
+}
+
+#[cfg(unix)]
+struct Restore {
+  dirs: Vec<PathBuf>,
+  next: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Restore {
+  fn take_target(&mut self) -> io::Result<PathBuf> {
+    self
+      .next
+      .take()
+      .ok_or_else(|| io::Error::other("unexpected NAR node"))
+  }
+}
+
+#[cfg(unix)]
+impl Visitor for Restore {
+  fn visit_file(&mut self, executable: bool, _size: u64, body: &mut dyn Read) -> io::Result<()> {
+    let path = self.take_target()?;
+    let mut file = OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .open(&path)?;
+    io::copy(body, &mut file)?;
+    if executable {
+      fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+  }
+
+  fn visit_symlink(&mut self, target: &[u8]) -> io::Result<()> {
+    let path = self.take_target()?;
+    symlink(OsStr::from_bytes(target), &path)
+  }
+
+  fn enter_directory(&mut self) -> io::Result<()> {
+    let dir = self.take_target()?;
+    fs::create_dir(&dir)?;
+    self.dirs.push(dir);
+    Ok(())
+  }
+
+  fn visit_entry(&mut self, name: &[u8]) -> io::Result<()> {
+    let parent = self
+      .dirs
+      .last()
+      .ok_or_else(|| io::Error::other("NAR entry outside directory"))?;
+    self.next = Some(parent.join(OsStr::from_bytes(name)));
+    Ok(())
+  }
+
+  fn leave_directory(&mut self) -> io::Result<()> {
+    self.dirs.pop();
+    Ok(())
+  }
 }
 
 /// Receives the nodes of a NAR as [`read`] walks it.
@@ -796,7 +881,7 @@ where
     reader.expect_token("(")?;
     reader.expect_token("name")?;
     let name = reader.read_padded_token()?;
-    if name.is_empty() || name.contains(&b'/') || name.contains(&0) {
+    if !is_valid_entry_name(&name) {
       return Err(NarError::InvalidEntryName.into());
     }
     if previous_name
@@ -953,7 +1038,7 @@ mod tests {
 
   #[test]
   fn validate_rejects_empty_slash_and_nul_entry_names() {
-    for invalid_name in [&b""[..], &b"a/b"[..], &b"a\0b"[..]] {
+    for invalid_name in [&b""[..], &b"."[..], &b".."[..], &b"a/b"[..], &b"a\0b"[..]] {
       let mut encoded = Vec::new();
       push_token(&mut encoded, b"nix-archive-1");
       push_token(&mut encoded, b"(");
@@ -1151,7 +1236,7 @@ mod tests {
     let mut nar = Vec::new();
     let node = open(&mut nar).unwrap();
     let mut dir = node.directory().unwrap();
-    for bad in [&b"a/b"[..], b"", &b"a\0b"[..]] {
+    for bad in [&b"a/b"[..], b"", b".", b"..", &b"a\0b"[..]] {
       match dir.entry(bad) {
         Err(err) => assert_eq!(err.kind(), io::ErrorKind::InvalidInput),
         Ok(_) => panic!("expected invalid name to be rejected"),
@@ -1292,5 +1377,41 @@ mod tests {
     let err = dump(&mut Vec::new(), &missing).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
     assert!(err.to_string().contains(&*missing.to_string_lossy()));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn restore_roundtrips_dump_and_preserves_trailing_bytes() {
+    let mut nar = Vec::new();
+    write_nar(&mut nar, &sample_tree()).unwrap();
+    let mut with_trailing = nar.clone();
+    with_trailing.extend_from_slice(b"tail");
+
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("tree");
+    let mut reader = with_trailing.as_slice();
+    restore(&mut reader, &dest).unwrap();
+    assert_eq!(reader, b"tail");
+
+    let mut redumped = Vec::new();
+    dump(&mut redumped, &dest).unwrap();
+    assert_eq!(redumped, nar);
+    assert_eq!(fs::read_link(dest.join("link")).unwrap(), Path::new("exe"));
+    assert_ne!(
+      fs::metadata(dest.join("exe")).unwrap().permissions().mode() & 0o100,
+      0
+    );
+    assert_eq!(
+      fs::metadata(dest.join("sub/f"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o100,
+      0
+    );
+    assert_eq!(
+      restore(&mut nar.as_slice(), &dest).unwrap_err().kind(),
+      io::ErrorKind::AlreadyExists
+    );
   }
 }
