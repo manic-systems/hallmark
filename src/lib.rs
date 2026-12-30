@@ -14,6 +14,8 @@
 
 #[cfg(feature = "store_path")] pub mod store_path;
 
+#[cfg(feature = "derivation")] pub mod derivation;
+
 #[cfg(feature = "narinfo")] pub mod narinfo;
 
 #[cfg(feature = "fingerprint")] pub mod fingerprint;

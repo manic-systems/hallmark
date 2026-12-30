@@ -3,6 +3,7 @@
 //! `builtins.toFile` and `nix-store --add`.
 
 use std::{
+  cmp::Ordering,
   fmt,
   str::FromStr,
 };
@@ -82,10 +83,14 @@ const fn is_name_char(byte: u8) -> bool {
 /// # Errors
 ///
 /// Returns [`ParseStorePathError::Length`] for an empty or over-211-byte name,
-/// or [`ParseStorePathError::Name`] for a disallowed character.
+/// or [`ParseStorePathError::Name`] for a disallowed character or a leading `.`
+/// or `..` dash-separated component.
 pub fn validate_name(name: &str) -> Result<(), ParseStorePathError> {
   if name.is_empty() || name.len() > 211 {
     return Err(ParseStorePathError::Length);
+  }
+  if matches!(name.split('-').next(), Some("." | "..")) {
+    return Err(ParseStorePathError::Name);
   }
   if name.bytes().all(is_name_char) {
     Ok(())
@@ -197,6 +202,18 @@ impl<'path> StorePathRef<'path> {
   }
 }
 
+impl PartialOrd for StorePathRef<'_> {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for StorePathRef<'_> {
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.path.cmp(other.path)
+  }
+}
+
 impl From<StorePathRef<'_>> for StorePath {
   fn from(path_ref: StorePathRef<'_>) -> Self {
     Self {
@@ -256,6 +273,18 @@ impl StorePath {
   #[must_use]
   pub fn base_name(&self) -> &str {
     self.as_path_ref().base_name()
+  }
+}
+
+impl PartialOrd for StorePath {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for StorePath {
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.path.cmp(&other.path)
   }
 }
 
@@ -652,6 +681,15 @@ mod tests {
     "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-net/tools"
       .parse::<StorePath>()
       .unwrap_err();
+    for bad in [".", "..", ".-foo", "..-foo"] {
+      assert_eq!(
+        validate_name(bad),
+        Err(ParseStorePathError::Name),
+        "{bad:?}"
+      );
+    }
+    assert_eq!(validate_name(".foo"), Ok(()));
+    assert_eq!(validate_name(".drv"), Ok(()));
   }
 
   #[test]
