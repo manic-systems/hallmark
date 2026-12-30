@@ -1,4 +1,6 @@
 {
+  lib,
+  stdenv,
   mkShell,
   cargo,
   rustc,
@@ -13,18 +15,19 @@
 in
   mkShell {
     strictDeps = true;
-    nativeBuildInputs = [
-      cargo
-      rustc
+    nativeBuildInputs =
+      [
+        cargo
+        rustc
 
-      wild
-      llvmPackages.clang
+        llvmPackages.clang
 
-      (rustfmt.override {asNightly = true;})
-      clippy
-      rust-analyzer
+        (rustfmt.override {asNightly = true;})
+        clippy
+        rust-analyzer
 
-      cargo-nextest
-      taplo
-    ];
+        cargo-nextest
+        taplo
+      ]
+      ++ lib.optionals stdenv.hostPlatform.isLinux [wild];
   }
