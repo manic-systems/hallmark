@@ -1,7 +1,7 @@
 # hallmark
 
 Pure-Rust Nix binary-cache and store primitives, covering store paths,
-`.narinfo`, fingerprints, Ed25519 signing and NAR archives.
+derivations, `.narinfo`, fingerprints, Ed25519 signing and NAR archives.
 
 ## Motivation
 
@@ -17,6 +17,7 @@ rules other tools build on, with each concern behind its own feature flag.
 | Feature       | Default | Pulls in                         | Provides                                                                            |
 | ------------- | ------- | -------------------------------- | ----------------------------------------------------------------------------------- |
 | `store_path`  | yes     | `hmac-sha256`                    | `/nix/store/<hash>-<name>` parsing, nixbase32, hashes, content addresses and paths  |
+| `derivation`  | no      | `store_path`                     | `ATerm` `.drv` serialization and content-addressed placeholders                     |
 | `narinfo`     | yes     | `store_path`                     | typed `.narinfo` parse and render                                                   |
 | `fingerprint` | yes     | `narinfo`                        | the exact string Nix signs                                                          |
 | `sign`        | yes     | `ed25519-compact`, `fingerprint` | Ed25519 signing and verification in Nix's `name:base64` format                      |
@@ -26,10 +27,10 @@ rules other tools build on, with each concern behind its own feature flag.
 <!--markdownlint-enable MD013-->
 
 > [!NOTE]
-> The `nar` feature is off by default. Enable it with:
+> The `derivation` and `nar` features are off by default. Enable them with:
 >
 > ```toml
-> hallmark = { version = "1.0", features = ["nar"] }
+> hallmark = { version = "1.0", features = ["derivation", "nar"] }
 > ```
 
 ## Examples

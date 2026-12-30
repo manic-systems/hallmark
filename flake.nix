@@ -53,6 +53,8 @@
         cargo clippy --offline --locked --all-targets --all-features -- -D warnings
         cargo clippy --offline --locked --no-default-features -- -D warnings
         cargo clippy --offline --locked --no-default-features --features store_path -- -D warnings
+        cargo clippy --offline --locked --no-default-features --features derivation -- -D warnings
+        cargo clippy --offline --locked --no-default-features --features nar -- -D warnings
         cargo clippy --offline --locked --no-default-features --features narinfo -- -D warnings
       '';
 
