@@ -63,42 +63,54 @@
       installPhase = "touch $out";
     };
 in {
-  fmt =
-    runCommand "hallmark-fmt" {
-      nativeBuildInputs = [
-        cargo
-        (rustfmt.override {asNightly = true;})
-        tombi
-        alejandra
-      ];
-    } ''
-      export HOME=$TMPDIR
-      cd ${fmtSrc}
-      cargo fmt --all --check
-      tombi format --offline --check
-      alejandra --check .
-      touch $out
-    '';
+  checks = {
+    fmt =
+      runCommand "hallmark-fmt" {
+        nativeBuildInputs = [
+          cargo
+          (rustfmt.override {asNightly = true;})
+          tombi
+          alejandra
+        ];
+      } ''
+        export HOME=$TMPDIR
+        cd ${fmtSrc}
+        cargo fmt --all --check
+        tombi format --offline --check
+        alejandra --check .
+        touch $out
+      '';
 
-  clippy = cargoCheck {
-    name = "clippy";
-    src = rustSrc [../.clippy.toml];
-    extraNativeBuildInputs = [clippy];
-    buildPhase = ''
-      run() { cargo clippy --offline --locked "$@" -- -D warnings; }
-      run --all-targets --all-features
-      run --no-default-features
-      for feature in ${lib.escapeShellArgs features}; do
-        run --no-default-features --features "$feature"
-      done
-    '';
+    clippy = cargoCheck {
+      name = "clippy";
+      src = rustSrc [../.clippy.toml];
+      extraNativeBuildInputs = [clippy];
+      buildPhase = ''
+        run() { cargo clippy --offline --locked "$@" -- -D warnings; }
+        run --all-targets --all-features
+        run --no-default-features
+        for feature in ${lib.escapeShellArgs features}; do
+          run --no-default-features --features "$feature"
+        done
+      '';
+    };
+
+    test = cargoCheck {
+      name = "test";
+      src = rustSrc [];
+      buildPhase = ''
+        cargo test --offline --locked --all-features
+      '';
+    };
   };
 
-  test = cargoCheck {
-    name = "test";
-    src = rustSrc [];
-    buildPhase = ''
-      cargo test --offline --locked --all-features
-    '';
+  release = {
+    package = cargoCheck {
+      name = "package";
+      src = rustSrc [../LICENSE];
+      buildPhase = ''
+        cargo package --offline --locked
+      '';
+    };
   };
 }
