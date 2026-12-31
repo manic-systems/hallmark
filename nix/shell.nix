@@ -9,7 +9,7 @@
   wild,
   rust-analyzer,
   cargo-nextest,
-  taplo,
+  tombi,
 }: let
   inherit (rustc) llvmPackages;
 in
@@ -27,7 +27,7 @@ in
         rust-analyzer
 
         cargo-nextest
-        taplo
+        tombi
       ]
       ++ lib.optionals (
         stdenv.hostPlatform.isLinux && (stdenv.hostPlatform.isx86_64 || stdenv.hostPlatform.isAarch64)

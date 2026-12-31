@@ -7,7 +7,7 @@
   rustc,
   clippy,
   rustfmt,
-  taplo,
+  tombi,
   alejandra,
   ...
 }: let
@@ -68,13 +68,14 @@ in {
       nativeBuildInputs = [
         cargo
         (rustfmt.override {asNightly = true;})
-        taplo
+        tombi
         alejandra
       ];
     } ''
+      export HOME=$TMPDIR
       cd ${fmtSrc}
       cargo fmt --all --check
-      taplo fmt --check
+      tombi format --offline --check
       alejandra --check .
       touch $out
     '';
