@@ -29,5 +29,7 @@ in
         cargo-nextest
         taplo
       ]
-      ++ lib.optionals stdenv.hostPlatform.isLinux [wild];
+      ++ lib.optionals (
+        stdenv.hostPlatform.isLinux && (stdenv.hostPlatform.isx86_64 || stdenv.hostPlatform.isAarch64)
+      ) [wild];
   }

@@ -1,25 +1,23 @@
 {
   lib,
   rustPlatform,
-}:
-rustPlatform.buildRustPackage {
-  pname = "hallmark";
-  version = "1.0.0";
-  src = let
-    fs = lib.fileset;
-    s = ../.;
-  in
-    fs.toSource {
-      root = s;
-      fileset = fs.unions [
-        (s + /src)
-        (s + /tests)
+}: let
+  manifest = (lib.importTOML ../Cargo.toml).package;
+in
+  rustPlatform.buildRustPackage {
+    pname = manifest.name;
+    inherit (manifest) version;
 
-        (s + /Cargo.toml)
-        (s + /Cargo.lock)
-        (s + /README.md)
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../src
+        ../tests
+        ../Cargo.toml
+        ../Cargo.lock
+        ../README.md
       ];
     };
 
-  cargoLock.lockFile = ../Cargo.lock;
-}
+    cargoLock.lockFile = ../Cargo.lock;
+  }
