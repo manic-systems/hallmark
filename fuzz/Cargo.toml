@@ -7,14 +7,6 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
-[dependencies]
-libfuzzer-sys = "0.4"
-
-[dependencies.hallmark]
-default-features = false
-features         = [ "narinfo", "store_path" ]
-path             = ".."
-
 [[bin]]
 bench = false
 doc   = false
@@ -28,5 +20,13 @@ doc   = false
 name  = "store_path_parse"
 path  = "fuzz_targets/store_path_parse.rs"
 test  = false
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.hallmark]
+path             = ".."
+default-features = false
+features         = [ "narinfo", "store_path" ]
 
 [workspace]

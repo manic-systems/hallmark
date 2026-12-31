@@ -1,29 +1,29 @@
 [package]
 name         = "hallmark"
-description  = "Pure-Rust Nix binary-cache and store primitives"
-keywords     = [ "nix", "nar", "narinfo", "binary-cache", "store-path" ]
-categories   = [ "encoding", "cryptography", "filesystem" ]
-edition      = "2024"
-license      = "EUPL-1.2"
-repository   = "https://github.com/manic-systems/hallmark"
-rust-version = "1.95.0"
 version      = "1.2.0"
+edition      = "2024"
+rust-version = "1.95.0"
+description  = "Pure-Rust Nix binary-cache and store primitives"
+repository   = "https://github.com/manic-systems/hallmark"
+license      = "EUPL-1.2"
+keywords     = [ "binary-cache", "nar", "narinfo", "nix", "store-path" ]
+categories   = [ "cryptography", "encoding", "filesystem" ]
 include      = [ "src", "README.md", "LICENSE" ]
 
 [features]
-default     = [ "store_path", "narinfo", "fingerprint", "sign", "opt_size" ]
+default     = [ "fingerprint", "narinfo", "opt_size", "sign", "store_path" ]
 derivation  = [ "store_path" ]
 fingerprint = [ "narinfo" ]
-nar         = [  ]
+nar         = []
 narinfo     = [ "store_path" ]
 opt_size    = [ "ed25519-compact?/opt_size" ]
-sign        = [ "narinfo", "fingerprint", "dep:ed25519-compact" ]
+sign        = [ "dep:ed25519-compact", "fingerprint", "narinfo" ]
 store_path  = [ "dep:hmac-sha256" ]
 
 [dependencies]
-ed25519-compact = { version = "2.6.0", optional = true, default-features = false, features = [ "std" ] }
+ed25519-compact = { version = "2.6.0", default-features = false, features = [ "std" ], optional = true }
 flub            = "0.1.0"
-hmac-sha256     = { version = "1.1.15", optional = true, default-features = false }
+hmac-sha256     = { version = "1.1.15", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = "1.12.0"
@@ -59,7 +59,7 @@ lossy_float_literal                  = "warn"
 map_with_unused_argument_over_ranges = "warn"
 mem_forget                           = "warn"
 missing_docs_in_private_items        = "allow"
-multiple_crate_versions              = "allow" # :(
+multiple_crate_versions              = "allow"  # :(
 multiple_inherent_impl               = "warn"
 non_ascii_literal                    = "allow"
 non_zero_suggestions                 = "warn"
@@ -93,9 +93,9 @@ unimplemented = "warn"
 unreachable   = "warn"
 
 [lints.rust]
-non_ascii_idents       = "warn" # prevent non-ASCII identifiers
-tail_expr_drop_order   = "warn" # catch temporaries dropped in surprising order
-unit_bindings          = "warn" # catch useless `let _ = expr` bindings
-unsafe_code            = "warn" # guess
-unsafe_op_in_unsafe_fn = "warn" # require unsafe blocks even inside unsafe fn
-unused_unsafe          = "warn" # catch unnecessary unsafe blocks
+non_ascii_idents       = "warn"  # prevent non-ASCII identifiers
+tail_expr_drop_order   = "warn"  # catch temporaries dropped in surprising order
+unit_bindings          = "warn"  # catch useless `let _ = expr` bindings
+unsafe_code            = "warn"  # guess
+unsafe_op_in_unsafe_fn = "warn"  # require unsafe blocks even inside unsafe fn
+unused_unsafe          = "warn"  # catch unnecessary unsafe blocks
