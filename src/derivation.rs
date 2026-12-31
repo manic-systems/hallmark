@@ -18,6 +18,7 @@ use crate::{
     ContentAddress,
     ContentAddressed,
     DIGEST_SIZE,
+    DrvPath,
     StoreDir,
     StorePath,
     compress_hash,
@@ -330,24 +331,21 @@ impl Placeholder {
     Self(hasher.finalize())
   }
 
+  /// Upstream CA output placeholder (`DownstreamPlaceholder::unknownCaOutput`).
+  #[must_use]
+  pub fn from_drv(drv: &DrvPath, output: &str) -> Self {
+    unknown_ca_output_from_parts(drv.hash(), drv.drv_name(), output)
+  }
+
   /// Upstream CA output placeholder (`DownstreamPlaceholder::unknownCaOutput`),
-  /// or `None` if `drv` does not have a non-empty name before `.drv`.
+  /// or `None` if `drv` does not have a valid derivation name before `.drv`.
   #[must_use]
   pub fn unknown_ca_output(drv: &StorePath, output: &str) -> Option<Self> {
     let drv_name = drv
       .name()
       .strip_suffix(".drv")
-      .filter(|name| !name.is_empty())?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"nix-upstream-output:");
-    hasher.update(drv.hash().as_bytes());
-    hasher.update(b":");
-    hasher.update(drv_name.as_bytes());
-    if output != "out" {
-      hasher.update(b"-");
-      hasher.update(output.as_bytes());
-    }
-    Some(Self(hasher.finalize()))
+      .filter(|name| validate_name(name).is_ok())?;
+    Some(unknown_ca_output_from_parts(drv.hash(), drv_name, output))
   }
 
   /// Dynamic-derivation output placeholder
@@ -375,6 +373,19 @@ impl fmt::Display for Placeholder {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(f, "/{}", nixbase32::encode(&self.0))
   }
+}
+
+fn unknown_ca_output_from_parts(hash: &str, drv_name: &str, output: &str) -> Placeholder {
+  let mut hasher = Sha256::new();
+  hasher.update(b"nix-upstream-output:");
+  hasher.update(hash.as_bytes());
+  hasher.update(b":");
+  hasher.update(drv_name.as_bytes());
+  if output != "out" {
+    hasher.update(b"-");
+    hasher.update(output.as_bytes());
+  }
+  Placeholder(hasher.finalize())
 }
 
 trait AtermSink {
@@ -734,11 +745,16 @@ mod tests {
     let upstream_foo = "/nix/store/g1w7hy3qg1w7hy3qg1w7hy3qg1w7hy3q-foo.drv"
       .parse::<StorePath>()
       .unwrap();
+    let upstream_foo_drv_path = DrvPath::try_from(upstream_foo.clone()).unwrap();
     assert_eq!(
       Placeholder::unknown_ca_output(&upstream_foo, "out")
         .unwrap()
         .to_string(),
       "/0c6rn30q4frawknapgwq386zq358m8r6msvywcvc89n6m5p2dgbz"
+    );
+    assert_eq!(
+      Placeholder::from_drv(&upstream_foo_drv_path, "out"),
+      Placeholder::unknown_ca_output(&upstream_foo, "out").unwrap()
     );
     let upstream_foo_drv = "/nix/store/g1w7hy3qg1w7hy3qg1w7hy3qg1w7hy3q-foo.drv.drv"
       .parse::<StorePath>()
@@ -756,19 +772,23 @@ mod tests {
     let foo = "/nix/store/j56sf12rxpcv5swr14vsjn5cwm6bj03h-foo.drv"
       .parse::<StorePath>()
       .unwrap();
+    let foo_drv = DrvPath::try_from(foo.clone()).unwrap();
     assert_eq!(
       Placeholder::unknown_ca_output(&foo, "dev")
         .unwrap()
         .to_string(),
       "/0nr45p69vn6izw9446wsh9bng9nndhvn19kpsm4n96a5mycw0s4z"
     );
+    assert_eq!(
+      Placeholder::from_drv(&foo_drv, "dev"),
+      Placeholder::unknown_ca_output(&foo, "dev").unwrap()
+    );
 
     let producer = "/nix/store/3jgwk7rz6mygkb5fm1hg4il9fkqycx98-npm-deps.drv.drv"
-      .parse::<StorePath>()
+      .parse::<DrvPath>()
       .unwrap();
     assert_eq!(
-      Placeholder::unknown_ca_output(&producer, "out")
-        .unwrap()
+      Placeholder::from_drv(&producer, "out")
         .unknown_derivation("out")
         .to_string(),
       "/15pmch2ksk2zlnncmqphxzz713q8ssvl0bwgkn9822ycxwgq4zhp"
@@ -777,6 +797,8 @@ mod tests {
     for bad in [
       "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-not-a-drv",
       "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-.drv",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-..drv",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-...drv",
     ] {
       let path = bad.parse::<StorePath>().unwrap();
       assert!(

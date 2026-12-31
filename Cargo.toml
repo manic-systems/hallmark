@@ -17,6 +17,7 @@ fingerprint = [ "narinfo" ]
 nar         = []
 narinfo     = [ "store_path" ]
 opt_size    = [ "ed25519-compact?/opt_size" ]
+serde       = [ "dep:serde", "store_path" ]
 sign        = [ "dep:ed25519-compact", "fingerprint", "narinfo" ]
 store_path  = [ "dep:hmac-sha256" ]
 
@@ -24,10 +25,12 @@ store_path  = [ "dep:hmac-sha256" ]
 ed25519-compact = { version = "2.6.0", default-features = false, features = [ "std" ], optional = true }
 flub            = "0.1.0"
 hmac-sha256     = { version = "1.1.15", default-features = false, optional = true }
+serde           = { version = "1.0", default-features = false, features = [ "std" ], optional = true }
 
 [dev-dependencies]
-proptest = "1.12.0"
-tempfile = "3.27.0"
+proptest   = "1.12.0"
+serde_json = "1.0"
+tempfile   = "3.27.0"
 
 # See:
 #  <https://doc.rust-lang.org/rustc/lints/listing/allowed-by-default.html>

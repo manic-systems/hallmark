@@ -5,6 +5,11 @@
 use std::{
   cmp::Ordering,
   fmt,
+  ops::Deref,
+  path::{
+    Path,
+    PathBuf,
+  },
   str::FromStr,
 };
 
@@ -52,6 +57,17 @@ pub enum ParseStorePathError {
   /// The path is not directly inside the expected store directory.
   #[error("path is not in the store directory")]
   MissingStoreDir,
+}
+
+/// Why a string or store path is not a valid `.drv` store path.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ParseDrvPathError {
+  /// The path is not a valid store path.
+  #[error("invalid store path: {0}")]
+  StorePath(#[from] ParseStorePathError),
+  /// The store path does not have a valid derivation name before `.drv`.
+  #[error("store path {0} is not a derivation")]
+  NotADerivation(StorePath),
 }
 
 /// Why a string cannot be used as a store directory.
@@ -274,6 +290,18 @@ impl StorePath {
   pub fn base_name(&self) -> &str {
     self.as_path_ref().base_name()
   }
+
+  /// Extract the top-level `/nix/store/<hash>-<name>` path containing `path`.
+  #[must_use]
+  pub fn containing(path: &str) -> Option<Self> {
+    containing_in(STORE_DIR, path)
+  }
+
+  /// Join `rel` onto this store path.
+  #[must_use]
+  pub fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
+    Path::new(&self.path).join(rel)
+  }
 }
 
 impl PartialOrd for StorePath {
@@ -294,11 +322,97 @@ impl AsRef<str> for StorePath {
   }
 }
 
+impl AsRef<Path> for StorePath {
+  fn as_ref(&self) -> &Path {
+    Path::new(&self.path)
+  }
+}
+
 impl fmt::Display for StorePath {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(&self.path)
   }
 }
+
+#[cfg(feature = "serde")]
+impl_str_serde!(StorePath, "a Nix store path", as_str);
+
+/// A validated `.drv` [`StorePath`] with a valid derivation name before `.drv`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DrvPath(StorePath);
+
+impl DrvPath {
+  /// The derivation name before the trailing `.drv`.
+  #[must_use]
+  pub fn drv_name(&self) -> &str {
+    self.0.name().strip_suffix(".drv").unwrap_or_default()
+  }
+}
+
+impl TryFrom<StorePath> for DrvPath {
+  type Error = ParseDrvPathError;
+
+  fn try_from(path: StorePath) -> Result<Self, Self::Error> {
+    if path
+      .name()
+      .strip_suffix(".drv")
+      .is_some_and(|stem| validate_name(stem).is_ok())
+    {
+      Ok(Self(path))
+    } else {
+      Err(ParseDrvPathError::NotADerivation(path))
+    }
+  }
+}
+
+impl FromStr for DrvPath {
+  type Err = ParseDrvPathError;
+
+  fn from_str(path: &str) -> Result<Self, Self::Err> {
+    Self::try_from(path.parse::<StorePath>()?)
+  }
+}
+
+impl From<DrvPath> for StorePath {
+  fn from(drv: DrvPath) -> Self {
+    drv.0
+  }
+}
+
+impl Deref for DrvPath {
+  type Target = StorePath;
+
+  fn deref(&self) -> &Self::Target {
+    &self.0
+  }
+}
+
+impl AsRef<StorePath> for DrvPath {
+  fn as_ref(&self) -> &StorePath {
+    &self.0
+  }
+}
+
+impl AsRef<str> for DrvPath {
+  fn as_ref(&self) -> &str {
+    self.0.as_str()
+  }
+}
+
+impl AsRef<Path> for DrvPath {
+  fn as_ref(&self) -> &Path {
+    self.0.as_ref()
+  }
+}
+
+impl fmt::Display for DrvPath {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.0.fmt(f)
+  }
+}
+
+#[cfg(feature = "serde")]
+impl_str_serde!(DrvPath, "a Nix derivation store path", as_str);
 
 /// The directory store paths live in, [`STORE_DIR`] unless the store was
 /// configured with another location.
@@ -358,6 +472,23 @@ impl StoreDir {
       path: path.to_owned(),
       digest,
     })
+  }
+
+  /// Validate `path` as a `.drv` store path directly inside this directory.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ParseDrvPathError::StorePath`] if `path` is not a valid store
+  /// path in this directory, or [`ParseDrvPathError::NotADerivation`] if it
+  /// does not have a valid derivation name before `.drv`.
+  pub fn parse_drv(&self, path: &str) -> Result<DrvPath, ParseDrvPathError> {
+    DrvPath::try_from(self.parse(path)?)
+  }
+
+  /// Extract the top-level store path containing `path` in this directory.
+  #[must_use]
+  pub fn containing(&self, path: &str) -> Option<StorePath> {
+    containing_in(&self.path, path)
   }
 
   /// The store path for the `<hash>-<name>` entry `base_name` inside this
@@ -426,6 +557,9 @@ impl fmt::Display for StoreDir {
     f.write_str(&self.path)
   }
 }
+
+#[cfg(feature = "serde")]
+impl_str_serde!(StoreDir, "a canonical Nix store directory", as_str);
 
 /// Why a content address could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -515,6 +649,9 @@ impl fmt::Display for ContentAddress {
   }
 }
 
+#[cfg(feature = "serde")]
+impl_str_serde!(ContentAddress, "a Nix content address");
+
 /// The inputs that determine a content-addressed store path.
 ///
 /// Each variant carries only what its hashing scheme can express, so flat
@@ -588,6 +725,17 @@ impl ContentAddressed<'_> {
       },
     }
   }
+}
+
+fn containing_in(dir: &str, path: &str) -> Option<StorePath> {
+  let rest = path.strip_prefix(dir)?.strip_prefix('/')?;
+  let component = rest.split_once('/').map_or(rest, |(head, _)| head);
+  let digest = validate_component(component).ok()?;
+  let prefix = path.get(..dir.len() + 1 + component.len())?;
+  Some(StorePath {
+    path: prefix.to_owned(),
+    digest,
+  })
 }
 
 /// Nix's `compressHash`, folding `input` into `N` bytes by XOR.
@@ -784,5 +932,117 @@ mod tests {
       store_path.as_str(),
       "/nix/store/s89y431zzhmdn3k8r96rvakryddkpv2v-baz"
     );
+  }
+
+  #[test]
+  fn drv_path_and_path_helpers() {
+    let raw = "/nix/store/j56sf12rxpcv5swr14vsjn5cwm6bj03h-foo.drv";
+    let drv = raw.parse::<DrvPath>().unwrap();
+    assert_eq!(drv.drv_name(), "foo");
+    assert_eq!(drv.to_string(), raw);
+    assert_eq!(AsRef::<StorePath>::as_ref(&drv).as_str(), raw);
+    assert_eq!(AsRef::<Path>::as_ref(&drv), Path::new(raw));
+    assert_eq!(drv.join("sub"), PathBuf::from(format!("{raw}/sub")));
+
+    let nested = "/nix/store/3jgwk7rz6mygkb5fm1hg4il9fkqycx98-npm-deps.drv.drv"
+      .parse::<DrvPath>()
+      .unwrap();
+    assert_eq!(nested.drv_name(), "npm-deps.drv");
+    assert!(nested < drv);
+
+    let sp = StorePath::from(drv.clone());
+    assert_eq!(DrvPath::try_from(sp).unwrap(), drv);
+
+    let custom_dir = StoreDir::new("/var/lib/nix/store").unwrap();
+    let custom_drv = custom_dir
+      .parse_drv("/var/lib/nix/store/j56sf12rxpcv5swr14vsjn5cwm6bj03h-foo.drv")
+      .unwrap();
+    assert_eq!(custom_drv.drv_name(), "foo");
+
+    for bad in [
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-.drv",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-..drv",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-...drv",
+    ] {
+      let sp = bad.parse::<StorePath>().unwrap();
+      assert_eq!(
+        DrvPath::try_from(sp.clone()),
+        Err(ParseDrvPathError::NotADerivation(sp)),
+        "{bad}"
+      );
+    }
+    assert!(matches!(
+      "bad".parse::<DrvPath>(),
+      Err(ParseDrvPathError::StorePath(
+        ParseStorePathError::MissingStoreDir
+      ))
+    ));
+
+    let expected = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo"
+      .parse::<StorePath>()
+      .unwrap();
+    for path in [
+      expected.as_str(),
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo/",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo/bin/bar",
+    ] {
+      assert_eq!(StorePath::containing(path).as_ref(), Some(&expected));
+      assert_eq!(
+        StoreDir::default().containing(path).as_ref(),
+        Some(&expected)
+      );
+    }
+    for invalid in [
+      "/nix/store",
+      "/nix/store/",
+      "/nix/storex/00bgd045z0d4icpbc2yyz4gx48ak44la-foo/bin",
+      "/nix/store//00bgd045z0d4icpbc2yyz4gx48ak44la-foo",
+      "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-./bin",
+    ] {
+      assert_eq!(StorePath::containing(invalid), None, "{invalid}");
+    }
+    let custom_sp = custom_dir
+      .parse("/var/lib/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo")
+      .unwrap();
+    assert_eq!(
+      custom_dir.containing("/var/lib/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo/lib/x"),
+      Some(custom_sp)
+    );
+    assert_eq!(custom_dir.containing(expected.as_str()), None);
+  }
+
+  #[cfg(feature = "serde")]
+  #[test]
+  fn serde_roundtrips() {
+    let sp = "/nix/store/00bgd045z0d4icpbc2yyz4gx48ak44la-foo"
+      .parse::<StorePath>()
+      .unwrap();
+    let drv = "/nix/store/j56sf12rxpcv5swr14vsjn5cwm6bj03h-foo.drv"
+      .parse::<DrvPath>()
+      .unwrap();
+    let dir = StoreDir::new("/var/lib/nix/store").unwrap();
+    let ca = ContentAddress::Recursive(Hash::Sha1([0x33; 20]));
+
+    assert_eq!(
+      serde_json::from_str::<StorePath>(&serde_json::to_string(&sp).unwrap()).unwrap(),
+      sp
+    );
+    assert_eq!(
+      serde_json::from_str::<DrvPath>(&serde_json::to_string(&drv).unwrap()).unwrap(),
+      drv
+    );
+    assert_eq!(
+      serde_json::from_str::<StoreDir>(&serde_json::to_string(&dir).unwrap()).unwrap(),
+      dir
+    );
+    assert_eq!(
+      serde_json::from_str::<ContentAddress>(&serde_json::to_string(&ca).unwrap()).unwrap(),
+      ca
+    );
+    assert!(serde_json::from_str::<StorePath>("\"bad\"").is_err());
+    assert!(serde_json::from_str::<DrvPath>(&serde_json::to_string(&sp).unwrap()).is_err());
+    assert!(serde_json::from_str::<StoreDir>("\"/var/lib/nix/store/\"").is_err());
+    assert!(serde_json::from_str::<ContentAddress>("\"unknown:sha256:00\"").is_err());
   }
 }

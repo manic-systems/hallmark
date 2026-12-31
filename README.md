@@ -23,14 +23,15 @@ rules other tools build on, with each concern behind its own feature flag.
 | `sign`        | yes     | `ed25519-compact`, `fingerprint` | Ed25519 signing and verification in Nix's `name:base64` format                      |
 | `opt_size`    | yes     | -                                | smaller, faster-compiling Ed25519 code for `sign`, at about 23% slower verification |
 | `nar`         | no      | -                                | NAR reader, writer, in-memory tree, dump, and restore                               |
+| `serde`       | no      | `serde`, `store_path`            | string `Serialize`/`Deserialize` for store paths, store dirs, content addresses, hashes, and `hash::sri` |
 
 <!--markdownlint-enable MD013-->
 
 > [!NOTE]
-> The `derivation` and `nar` features are off by default. Enable them with:
+> The `derivation`, `nar`, and `serde` features are off by default. Enable them with:
 >
 > ```toml
-> hallmark = { version = "1.0", features = ["derivation", "nar"] }
+> hallmark = { version = "1.4", features = ["derivation", "nar", "serde"] }
 > ```
 
 ## Examples
